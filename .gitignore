@@ -1,0 +1,51 @@
+.claude/
+.cursor/
+
+# Quarto
+/.quarto/
+**/*.quarto_ipynb
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# R
+.Rhistory
+.RData
+.Rapp.history
+.Rproj.user/
+
+# renv (keep renv.lock and renv/activate.R, but ignore library)
+renv/library/
+renv/staging/
+renv/local/
+
+# Data files
+*.csv
+*.xlsx
+*.xls
+*.json
+*.parquet
+*.feather
+*.rds
+*.RData
+*.rda
+
+# Images
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.svg
+
+# Output files
+*.pdf
+*.html
+*.docx
+
+# Temporary files
+*~
+*.swp
+*.swo
+.Rproj.user

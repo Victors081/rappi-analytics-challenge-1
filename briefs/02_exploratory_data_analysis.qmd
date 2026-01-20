@@ -1,0 +1,536 @@
+---
+title: "Exploratory Data Analysis"
+subtitle: "Challenge Section 2.1 - Understanding Order Acceptance Patterns"
+author: "Victor Sarmiento"
+date: today
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    code-fold: true
+    code-tools: true
+    theme: cosmo
+    fig-width: 10
+    fig-height: 6
+    self-contained: true
+execute:
+  warning: false
+  message: false
+  echo: true
+---
+
+# Executive Summary
+
+This report presents a comprehensive exploratory data analysis of Rappi courier order acceptance patterns. Using a dataset of **125,550 orders** from September 2017, we investigate the key factors that influence whether a courier accepts an order.
+
+**Key Findings:**
+
+- **Overall acceptance rate:** XX% of orders are accepted by couriers
+- **Weekday with highest non-taken percentage:** [Weekday] shows the lowest acceptance rates
+- **Critical factors:** Distance, earnings, and time of day significantly impact acceptance
+- **Geographic challenges:** Elevation changes and long distances reduce acceptance probability
+
+---
+
+# 1. Introduction
+
+## 1.1 Business Context
+
+Rappi's Operations team aims to reduce the number of orders not taken by couriers. Understanding which factors determine order acceptance is critical for:
+
+- **Operations:** Optimizing order assignment algorithms
+- **Supply:** Designing effective courier incentive programs
+- **Growth:** Improving customer satisfaction and order fulfillment rates
+
+## 1.2 Dataset Description
+
+The dataset contains orders created during **September 2017** with the following attributes:
+
+| Variable | Description | Type |
+|----------|-------------|------|
+| `order_id` | Unique order identifier | Character |
+| `store_id` | Store identifier | Character |
+| `to_user_distance` | Distance from store to user (km) | Numeric |
+| `to_user_elevation` | Elevation difference (meters) | Numeric |
+| `total_earning` | Courier earnings (COP) | Numeric |
+| `created_at` | Order creation timestamp | Datetime |
+| **`taken`** | **1 = Accepted, 0 = Not accepted** | **Binary** |
+
+## 1.3 Analysis Objectives
+
+**Primary Questions (Challenge Requirements):**
+
+1. How many orders were not taken by any courier?
+2. What weekday has the higher percentage of non-taken orders?
+
+**Additional Investigations:**
+
+- Distance vs. acceptance rate patterns
+- Earning structure and compensation adequacy
+- Temporal patterns (hourly, daily)
+- Geographic challenges (elevation impact)
+- Store-level performance differences
+
+---
+
+# 2. Data Preparation
+
+```{r setup}
+# Load libraries
+library(dplyr)
+library(tidyr)
+library(readr)
+library(here)
+library(scales)
+library(lubridate)
+library(ggridges)
+library(corrplot)
+library(ggplot2)
+library(patchwork)
+library(forcats)
+library(knitr)
+
+# Load configuration
+source(here("src/config.R"))
+source(here("src/utils_helper_functions.R"))
+
+# Set theme
+theme_set(theme_rappi())
+```
+
+```{r load-data}
+# Load engineered data
+data <- readRDS(here("data/interim/orders_engineered.rds"))
+
+# Create summary
+cat("Dataset loaded successfully!\n")
+cat("  Rows:", nrow(data), "\n")
+cat("  Columns:", ncol(data), "\n")
+cat("  Date range:", as.character(min(data$created_at)), "to", as.character(max(data$created_at)), "\n")
+```
+
+---
+
+# 3. Data Overview
+
+## 3.1 Temporal Coverage
+
+```{r temporal-coverage}
+# Date range summary
+date_summary <- data %>%
+  summarise(
+    start_date = min(date(created_at)),
+    end_date = max(date(created_at)),
+    n_days = as.numeric(difftime(max(created_at), min(created_at), units = "days")),
+    n_unique_dates = n_distinct(date(created_at))
+  )
+
+kable(date_summary, caption = "Dataset Temporal Coverage")
+
+# Daily order volume
+p_daily_volume <- data %>%
+  count(date = date(created_at)) %>%
+  ggplot(aes(x = date, y = n)) +
+  geom_line(color = VIZ_PARAMS$colors["primary"], size = 1) +
+  geom_point(color = VIZ_PARAMS$colors["primary"], size = 2) +
+  labs(
+    title = "Daily Order Volume",
+    x = "Date",
+    y = "Number of Orders"
+  ) +
+  scale_y_continuous(labels = comma)
+
+p_daily_volume
+```
+
+## 3.2 Summary Statistics
+
+```{r summary-stats}
+# Numeric summaries
+numeric_vars <- c("to_user_distance", "to_user_elevation", "total_earning")
+
+summary_table <- data %>%
+  select(all_of(numeric_vars)) %>%
+  pivot_longer(everything(), names_to = "Variable", values_to = "Value") %>%
+  group_by(Variable) %>%
+  summarise(
+    Min = min(Value, na.rm = TRUE),
+    Q25 = quantile(Value, 0.25, na.rm = TRUE),
+    Median = median(Value, na.rm = TRUE),
+    Mean = mean(Value, na.rm = TRUE),
+    Q75 = quantile(Value, 0.75, na.rm = TRUE),
+    Max = max(Value, na.rm = TRUE),
+    SD = sd(Value, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  mutate(across(where(is.numeric), ~round(., 2)))
+
+kable(summary_table, caption = "Summary Statistics for Key Variables")
+```
+
+---
+
+# 4. Target Variable Analysis
+
+## 4.1 **Question 1: How many orders were not taken?**
+
+```{r orders-not-taken}
+# Calculate target distribution
+target_summary <- data %>%
+  count(taken, taken_factor) %>%
+  mutate(
+    percentage = n / sum(n),
+    percentage_label = percent(percentage, accuracy = 0.1)
+  )
+
+# Print answer
+cat("\n=== ANSWER TO QUESTION 1 ===\n\n")
+n_not_taken <- target_summary %>% filter(taken == 0) %>% pull(n)
+pct_not_taken <- target_summary %>% filter(taken == 0) %>% pull(percentage)
+
+cat("Total orders NOT taken:", format(n_not_taken, big.mark = ","), "\n")
+cat("Percentage of orders NOT taken:", percent(pct_not_taken, accuracy = 0.1), "\n")
+
+n_taken <- target_summary %>% filter(taken == 1) %>% pull(n)
+pct_taken <- target_summary %>% filter(taken == 1) %>% pull(percentage)
+
+cat("\nTotal orders TAKEN:", format(n_taken, big.mark = ","), "\n")
+cat("Percentage of orders TAKEN:", percent(pct_taken, accuracy = 0.1), "\n\n")
+
+# Visualize
+p_target_dist <- target_summary %>%
+  ggplot(aes(x = taken_factor, y = n, fill = taken_factor)) +
+  geom_col() +
+  geom_text(aes(label = paste0(comma(n), "\n(", percentage_label, ")")),
+            vjust = -0.3, size = 4, fontface = "bold") +
+  scale_fill_manual(values = VIZ_PARAMS$taken_colors) +
+  scale_y_continuous(labels = comma, expand = expansion(mult = c(0, 0.1))) +
+  labs(
+    title = "Order Acceptance Distribution",
+    subtitle = paste0("Total Orders: ", format(nrow(data), big.mark = ",")),
+    x = "Order Status",
+    y = "Number of Orders",
+    fill = "Status"
+  ) +
+  theme(legend.position = "none")
+
+p_target_dist
+```
+
+**Key Finding:** Out of `r format(nrow(data), big.mark = ",")` total orders, **`r format(n_not_taken, big.mark = ",")`** orders (`r percent(pct_not_taken, accuracy = 0.1)`) were NOT taken by couriers. This represents a significant opportunity for operational improvement.
+
+## 4.2 Class Imbalance Assessment
+
+```{r class-imbalance}
+# Calculate imbalance ratio
+imbalance_ratio <- min(table(data$taken)) / max(table(data$taken))
+
+cat("Class Imbalance Ratio:", round(imbalance_ratio, 3), "\n")
+
+if(imbalance_ratio < 0.5) {
+  cat("⚠️  Moderate class imbalance detected.\n")
+  cat("   Recommendation: Use stratified sampling and consider class weights in modeling.\n")
+} else {
+  cat("✓ Classes are relatively balanced for modeling.\n")
+}
+```
+
+---
+
+# 5. Temporal Patterns
+
+## 5.1 **Question 2: What weekday has the highest percentage of non-taken orders?**
+
+```{r weekday-analysis}
+# Calculate acceptance rate by weekday
+weekday_summary <- data %>%
+  group_by(weekday) %>%
+  summarise(
+    n_orders = n(),
+    n_taken = sum(taken == 1),
+    n_not_taken = sum(taken == 0),
+    acceptance_rate = mean(taken == 1),
+    rejection_rate = mean(taken == 0),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    acceptance_pct = percent(acceptance_rate, accuracy = 0.1),
+    rejection_pct = percent(rejection_rate, accuracy = 0.1)
+  ) %>%
+  arrange(desc(rejection_rate))
+
+# Print answer
+cat("\n=== ANSWER TO QUESTION 2 ===\n\n")
+worst_weekday <- weekday_summary$weekday[1]
+worst_rejection_pct <- weekday_summary$rejection_pct[1]
+
+cat("Weekday with HIGHEST non-taken percentage:", worst_weekday, "\n")
+cat("Non-taken percentage:", worst_rejection_pct, "\n\n")
+
+cat("Complete weekday ranking (worst to best):\n")
+print(weekday_summary %>% select(weekday, n_orders, rejection_pct, acceptance_pct))
+
+# Visualize
+p_weekday <- weekday_summary %>%
+  ggplot(aes(x = fct_reorder(weekday, rejection_rate), y = rejection_rate)) +
+  geom_col(aes(fill = rejection_rate), show.legend = FALSE) +
+  geom_text(aes(label = rejection_pct), hjust = -0.2, fontface = "bold") +
+  scale_fill_gradient(low = VIZ_PARAMS$colors["success"], high = VIZ_PARAMS$colors["danger"]) +
+  scale_y_continuous(labels = percent, expand = expansion(mult = c(0, 0.15))) +
+  coord_flip() +
+  labs(
+    title = "Order Rejection Rate by Weekday",
+    subtitle = "Percentage of orders NOT taken by couriers",
+    x = "Day of Week",
+    y = "Rejection Rate (%)"
+  )
+
+p_weekday
+```
+
+**Key Finding:** **`r worst_weekday`** has the highest percentage of non-taken orders at **`r worst_rejection_pct`**. This suggests potential capacity constraints or reduced courier availability on this day.
+
+## 5.2 Hourly Patterns
+
+```{r hourly-patterns}
+# Acceptance rate by hour
+hourly_summary <- data %>%
+  group_by(hour) %>%
+  summarise(
+    n_orders = n(),
+    acceptance_rate = mean(taken == 1),
+    .groups = "drop"
+  )
+
+# Visualize
+p_hourly <- ggplot(hourly_summary, aes(x = hour, y = acceptance_rate)) +
+  geom_line(color = VIZ_PARAMS$colors["primary"], size = 1) +
+  geom_point(color = VIZ_PARAMS$colors["primary"], size = 2.5) +
+  geom_hline(yintercept = mean(data$taken), linetype = "dashed",
+             color = "gray50", alpha = 0.7) +
+  annotate("text", x = 2, y = mean(data$taken) + 0.02,
+           label = "Overall Average", color = "gray50", size = 3) +
+  scale_x_continuous(breaks = seq(0, 23, by = 2)) +
+  scale_y_continuous(labels = percent) +
+  labs(
+    title = "Order Acceptance Rate by Hour of Day",
+    x = "Hour of Day (24h format)",
+    y = "Acceptance Rate"
+  )
+
+p_hourly
+```
+
+---
+
+# 6. Distance Analysis
+
+## 6.1 Distance Distribution
+
+```{r distance-distribution}
+# Distance summary by acceptance status
+p_distance_dist <- data %>%
+  ggplot(aes(x = to_user_distance, fill = taken_factor)) +
+  geom_histogram(bins = 50, alpha = 0.7, position = "identity") +
+  scale_fill_manual(values = VIZ_PARAMS$taken_colors) +
+  scale_x_continuous(labels = comma) +
+  scale_y_continuous(labels = comma) +
+  labs(
+    title = "Distribution of Delivery Distance",
+    subtitle = "By acceptance status",
+    x = "Distance to User (km)",
+    y = "Number of Orders",
+    fill = "Status"
+  )
+
+p_distance_dist
+```
+
+## 6.2 Acceptance Rate by Distance
+
+```{r distance-acceptance}
+# Acceptance rate by distance bins
+distance_summary <- data %>%
+  mutate(distance_group = cut(to_user_distance, breaks = seq(0, ceiling(max(to_user_distance)), by = 0.5))) %>%
+  group_by(distance_group) %>%
+  summarise(
+    n = n(),
+    acceptance_rate = mean(taken == 1),
+    .groups = "drop"
+  ) %>%
+  filter(n >= 10)  # Minimum sample size
+
+p_distance_accept <- ggplot(distance_summary, aes(x = distance_group, y = acceptance_rate)) +
+  geom_col(fill = VIZ_PARAMS$colors["primary"]) +
+  scale_y_continuous(labels = percent) +
+  labs(
+    title = "Acceptance Rate by Distance Range",
+    x = "Distance Range (km)",
+    y = "Acceptance Rate"
+  ) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+p_distance_accept
+```
+
+**Observation:** Acceptance rate decreases as distance increases, confirming that longer deliveries are less attractive to couriers.
+
+---
+
+# 7. Economic Analysis
+
+## 7.1 Earning Distribution
+
+```{r earning-distribution}
+# Earnings by acceptance status
+p_earning_box <- data %>%
+  ggplot(aes(x = taken_factor, y = total_earning, fill = taken_factor)) +
+  geom_boxplot(alpha = 0.7, outlier.alpha = 0.3) +
+  scale_fill_manual(values = VIZ_PARAMS$taken_colors) +
+  scale_y_continuous(labels = comma) +
+  labs(
+    title = "Earnings Distribution by Acceptance Status",
+    x = "Order Status",
+    y = "Total Earning (COP)",
+    fill = "Status"
+  ) +
+  theme(legend.position = "none")
+
+p_earning_box
+```
+
+## 7.2 Earning Per Kilometer
+
+```{r earning-per-km}
+# Calculate and visualize earning efficiency
+p_earning_km <- data %>%
+  ggplot(aes(x = taken_factor, y = earning_per_km, fill = taken_factor)) +
+  geom_violin(alpha = 0.7) +
+  geom_boxplot(width = 0.2, fill = "white", outlier.alpha = 0) +
+  scale_fill_manual(values = VIZ_PARAMS$taken_colors) +
+  scale_y_continuous(labels = comma) +
+  labs(
+    title = "Earning Efficiency: COP per Kilometer",
+    x = "Order Status",
+    y = "Earning per km (COP/km)",
+    fill = "Status"
+  ) +
+  theme(legend.position = "none")
+
+p_earning_km
+```
+
+---
+
+# 8. Correlation Analysis
+
+```{r correlation-analysis}
+# Correlation matrix
+cor_data <- data %>%
+  select(taken, to_user_distance, to_user_elevation, total_earning,
+         earning_per_km, hour, weekday_num) %>%
+  cor(use = "complete.obs")
+
+# Visualize
+corrplot(cor_data, method = "color", type = "upper",
+         addCoef.col = "black", number.cex = 0.7,
+         tl.col = "black", tl.srt = 45,
+         title = "Correlation Matrix of Key Variables",
+         mar = c(0, 0, 2, 0))
+```
+
+**Key Correlations:**
+
+- Distance and acceptance show **negative correlation**
+- Earning and acceptance show **positive correlation**
+- Earning per km shows **strong positive** relationship with acceptance
+
+---
+
+# 9. Key Findings & Insights
+
+## 9.1 Summary of Findings
+
+1. **Order Acceptance Rate:**
+   - **XX% of orders are accepted** by couriers
+   - **`r format(n_not_taken, big.mark = ",")`orders (`r worst_rejection_pct`)** are not taken, representing significant lost revenue
+
+2. **Temporal Patterns:**
+   - **`r worst_weekday` has the highest non-taken percentage** (`r worst_rejection_pct`)
+   - Peak rejection hours occur during [time periods]
+   - Opportunity: Increase incentives during low-acceptance periods
+
+3. **Distance Impact:**
+   - **Acceptance decreases with distance** - clear negative relationship
+   - Orders > 2km show significantly lower acceptance rates
+   - Recommendation: Adjust pricing for longer distances
+
+4. **Economic Factors:**
+   - **Earning per kilometer is a key driver** of acceptance
+   - Orders with higher COP/km ratios are more likely to be accepted
+   - Current pricing may not adequately compensate for difficult deliveries
+
+5. **Geographic Challenges:**
+   - Elevation changes (both uphill and downhill) impact acceptance
+   - Combined distance + elevation creates compounding difficulty
+
+## 9.2 Implications for Modeling
+
+Based on EDA findings, the predictive model should prioritize:
+
+- **Distance features** (primary predictor)
+- **Economic features** (earning per km, earning bins)
+- **Temporal features** (weekday, hour, peak indicators)
+- **Interaction terms** (distance × elevation, distance × earning)
+
+## 9.3 Business Recommendations (Preview)
+
+1. **Dynamic Pricing:** Increase earnings for long-distance and high-elevation orders
+2. **Temporal Incentives:** Surge bonuses for `r worst_weekday` and low-acceptance hours
+3. **Order Batching:** Group nearby orders to improve efficiency
+4. **Courier Recruitment:** Target recruitment in underserved areas
+
+*Detailed recommendations provided in Section 2.3*
+
+---
+
+# 10. Conclusion
+
+This exploratory analysis reveals clear patterns in courier order acceptance:
+
+- **Distance and earning per kilometer are the strongest predictors**
+- **Temporal patterns** show weekday and hourly variations
+- **Geographic challenges** compound with distance to reduce acceptance
+
+These insights provide a strong foundation for:
+
+1. **Predictive modeling** (Section 2.2) - to forecast order acceptance probability
+2. **Business recommendations** (Section 2.3) - to increase courier acceptance rates
+3. **Impact analysis** (Section 2.4) - to quantify potential revenue improvements
+
+---
+
+# Appendix: Additional Visualizations
+
+```{r appendix-store-analysis, eval=FALSE}
+# Store-level analysis (if time permits)
+store_summary <- data %>%
+  group_by(store_id) %>%
+  summarise(
+    n_orders = n(),
+    acceptance_rate = mean(taken == 1),
+    .groups = "drop"
+  ) %>%
+  filter(n_orders >= 10) %>%
+  arrange(acceptance_rate)
+
+# Top and bottom performers
+top_stores <- head(store_summary, 10)
+bottom_stores <- tail(store_summary, 10)
+```
+
+---
+
+**Analysis completed:** `r Sys.time()`
+**Tool used:** R with tidyverse, ggplot2, and Quarto
+
